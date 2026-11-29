@@ -18,16 +18,18 @@ const SIGN_IN_PATH = "/signin-with-chatgpt";
 const SIGN_OUT_PATH = "/signout-with-chatgpt";
 const CALLBACK_PATH = "/callback";
 
-export async function getChatGPTUser(): Promise<ChatGPTUser | null> {
-  const requestHeaders = await headers();
-  const userId = requestHeaders.get(USER_ID_HEADER);
-  const email = requestHeaders.get(USER_EMAIL_HEADER);
+export async function getChatGPTUser(
+  requestHeaders?: Pick<Headers, "get">,
+): Promise<ChatGPTUser | null> {
+  const resolvedHeaders = requestHeaders ?? await headers();
+  const userId = resolvedHeaders.get(USER_ID_HEADER);
+  const email = resolvedHeaders.get(USER_EMAIL_HEADER);
   if (!userId || !email) return null;
 
-  const encodedFullName = requestHeaders.get(USER_FULL_NAME_HEADER);
+  const encodedFullName = resolvedHeaders.get(USER_FULL_NAME_HEADER);
   const fullName =
     encodedFullName &&
-    requestHeaders.get(USER_FULL_NAME_ENCODING_HEADER) === PERCENT_ENCODED_UTF8
+    resolvedHeaders.get(USER_FULL_NAME_ENCODING_HEADER) === PERCENT_ENCODED_UTF8
       ? safeDecodeURIComponent(encodedFullName)
       : null;
 

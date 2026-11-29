@@ -14,9 +14,9 @@ npm run db:generate   # only after changing db/schema.ts
 npm run dev
 ```
 
-The deployed Site uses platform-owned **Sign in with ChatGPT**. The stable authenticated account ID scopes every API query and storage operation. Profiles and reviews persist after sign-out. The private hosted deployment initially permits only its owner; access for other HR users must be granted by the site owner. Each admitted account has its own workspace; shared organization memberships are not implemented.
+The existing hosted deployment uses platform-owned **Sign in with ChatGPT**. `AUTH_MODE=chatgpt-hosted` preserves that integration. Standalone email/password authentication is available with `AUTH_MODE=supabase`; both modes resolve to a stable D1 owner ID and retain owner-scoped application data. Profiles and reviews persist after sign-out. Shared organization memberships are not implemented.
 
-Local requests without trusted authentication can explore the synthetic demo. Protected APIs return 401. The dispatch-owned `/signin-with-chatgpt` and `/signout-with-chatgpt` routes run on the hosted platform. Do not put the Worker behind an untrusted proxy that forwards spoofable identity headers. A standalone deployment needs an equivalent trusted authentication gateway.
+ChatGPT identity headers are used only in the trusted hosted mode. In Supabase mode, the Worker verifies signed access JWTs against the project's JWKS and accepts identity only from the verified `sub` claim in an HttpOnly cookie. Do not put the Worker behind an untrusted proxy that forwards spoofable identity headers. Local requests without trusted authentication can explore the synthetic demo; protected APIs return 401.
 
 ## Configuration
 
@@ -29,8 +29,20 @@ Copy `.env.example` into your ignored local environment file if configuring loca
 | `GROQ_API_KEY` | Server-only key from a Groq Free-plan account; enables semantic evidence review |
 | `GROQ_MODEL` | Default `openai/gpt-oss-20b`, served by Groq; requires JSON object support |
 | `GITHUB_TOKEN` | Optional GitHub token restricted to reading public resources; increases quota |
+| `AUTH_MODE` | `chatgpt-hosted` (default for existing hosted sessions) or `supabase` |
+| `APP_ORIGIN` | Exact public application origin, required for Supabase mode; use `http://localhost:5173` locally |
+| `SUPABASE_URL` | Supabase project URL; required for Supabase mode |
+| `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key used by the Worker Auth REST calls; never use a secret/service-role key |
 
 No credential is embedded in the client, source, or demo. Without an AI key the application **uses deterministic rules and labels this explicitly**. The UI and reports never simulate a language-model call. Groq account tier and GitHub quotas belong to the operator. The application calls only Groq for semantic review and has no paid-provider fallback. An old `OPENAI_API_KEY` does not activate AI. A Groq key from an upgraded paid account can still incur charges: keep the account on the Free plan.
+
+### Standalone Supabase Auth setup
+
+The Worker calls Supabase Auth over HTTPS using the project's URL and publishable key; no Supabase client SDK or service-role key is needed. The access and refresh tokens are stored in HttpOnly, SameSite cookies, and unsafe requests also require a same-origin check and double-submit CSRF token. Configure the Supabase project for email/password sign-in and an asymmetric JWT signing key (ES256 or RS256); the Worker validates issuer, audience, expiry, subject, and role against the project's JWKS. Legacy HS256 tokens are intentionally rejected.
+
+For local development, set `AUTH_MODE=supabase`, `APP_ORIGIN=http://localhost:5173`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` in your ignored local environment file. Set `APP_ORIGIN` to the exact HTTPS origin in production and configure those values as Worker environment variables; never expose or commit Supabase secret/service-role keys. Add `${APP_ORIGIN}/api/auth/callback` to Supabase's allowed redirect URLs. Configure the signup confirmation email template to link through the server callback using `{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type={{ .Type }}&email={{ .Email }}` (with the signup state already present in `RedirectTo`); this keeps the token exchange server-side and requires the browser's original signup state and matching email. Enable refresh-token rotation in Supabase and configure reuse detection according to the project's Auth settings; the Worker additionally coalesces concurrent refresh attempts in an isolate and rejects reused refresh tokens remembered by that isolate. Logout reports server revocation only after Supabase confirms the logout; local cookies are cleared in every case. The account-link flow is explicit and one-time: issue a code from a trusted ChatGPT-hosted Worker and redeem it on the Supabase Worker, both sharing the same D1 database. Since each Worker has one `AUTH_MODE`, keep the legacy Worker available during the transition; accounts are never linked by matching email.
+
+The additive migration `drizzle/0001_secret_jocasta.sql` creates the D1 identity and one-time account-link tables. Apply it to the target D1 database before setting `AUTH_MODE=supabase`; do not reset or recreate an existing database. Supabase Auth configuration and production resources are not changed by local development or this source-code implementation.
 
 ### Cloudflare deployment
 

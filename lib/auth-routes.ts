@@ -1,0 +1,265 @@
+import { env } from 'cloudflare:workers';
+import {
+  AuthError,
+  assertSameOrigin,
+  assertSameOriginRead,
+  authConfiguration,
+  clearSignupStateCookie,
+  authCookieName,
+  callSupabaseAuth,
+  clearSessionCookies,
+  createCsrfToken,
+  getAuthMode,
+  readCookie,
+  responseJson,
+  sessionFromAuthResponse,
+  setSessionCookies,
+  setSignupStateCookie,
+  validateSignupCallback,
+  performLogout,
+  createSignupState,
+  verifySessionToken,
+  type AuthSession,
+} from './auth';
+import { verifiedDisplayName, verifySupabaseAccessToken } from './jwt';
+import { RefreshCoordinator } from './auth-refresh';
+import { validateSignupCallbackPreflight } from './signup-state';
+
+const refreshCoordinator = new RefreshCoordinator();
+
+function authJson(data: unknown, status = 200, cookies: string[] = []): Response {
+  const headers = new Headers({
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  });
+  for (const cookie of cookies) headers.append('Set-Cookie', cookie);
+  return Response.json(data, { status, headers });
+}
+
+function authRedirect(location: string, cookies: string[]): Response {
+  const headers = new Headers({
+    Location: location,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  });
+  for (const cookie of cookies) headers.append('Set-Cookie', cookie);
+  return new Response(null, { status: 303, headers });
+}
+
+function providerError(status: number): AuthError {
+  if (status === 429) return new AuthError(429, 'Too many authentication attempts. Please wait and try again.');
+  if (status >= 500) return new AuthError(503, 'The authentication service is temporarily unavailable.');
+  return new AuthError(401, 'Email or password could not be verified.');
+}
+
+function safeUser(claims: Awaited<ReturnType<typeof verifySessionToken>>) {
+  return {
+    id: claims.sub,
+    email: typeof claims.email === 'string' ? claims.email : '',
+    name: verifiedDisplayName(claims) || claims.email || 'Tracehire user',
+  };
+}
+
+async function verifiedSession(response: Response): Promise<AuthSession> {
+  if (!response.ok) throw providerError(response.status);
+  const session = sessionFromAuthResponse(await responseJson(response));
+  if (!session) throw new AuthError(502, 'The authentication service did not return a usable session.');
+  await verifySessionToken(session.access_token);
+  return session;
+}
+
+export async function signUp(
+  request: Request,
+  credentials: { email: string; password: string; name?: string },
+): Promise<Response> {
+  assertSameOrigin(request);
+  const { appOrigin } = authConfiguration();
+  const signupState = await createSignupState(credentials.email);
+  const callback = `${appOrigin}/api/auth/callback?state=${encodeURIComponent(signupState.state)}`;
+  const response = await callSupabaseAuth(
+    `signup?redirect_to=${encodeURIComponent(callback)}`,
+    {
+      email: credentials.email,
+      password: credentials.password,
+      ...(credentials.name ? { data: { name: credentials.name } } : {}),
+    },
+  );
+  if (!response.ok) throw providerError(response.status);
+  const result = await responseJson(response) as Record<string, unknown>;
+  const session = sessionFromAuthResponse(result);
+  if (!session) {
+    return authJson({
+      authenticated: false,
+      confirmationRequired: true,
+      message: 'Check your email to confirm your account, then sign in.',
+    }, 202, [setSignupStateCookie(signupState.cookie)]);
+  }
+  const claims = await verifySessionToken(session.access_token);
+  return authJson({ authenticated: true, user: safeUser(claims) }, 201, setSessionCookies(session));
+}
+
+export async function signIn(request: Request, credentials: { email: string; password: string }): Promise<Response> {
+  assertSameOrigin(request);
+  const response = await callSupabaseAuth('token?grant_type=password', credentials);
+  const session = await verifiedSession(response);
+  const claims = await verifySessionToken(session.access_token);
+  return authJson({ authenticated: true, user: safeUser(claims) }, 200, setSessionCookies(session));
+}
+
+async function refreshSession(refreshToken: string): Promise<AuthSession> {
+  const response = await callSupabaseAuth('token?grant_type=refresh_token', {
+    refresh_token: refreshToken,
+  });
+  return verifiedSession(response);
+}
+
+export async function getSession(request: Request): Promise<Response> {
+  assertSameOriginRead(request);
+  const accessToken = readCookie(request.headers, authCookieName('access'));
+  const refreshToken = readCookie(request.headers, authCookieName('refresh'));
+  const priorCsrf = readCookie(request.headers, authCookieName('csrf'));
+  const csrfToken = priorCsrf || createCsrfToken();
+  const setCsrf = !priorCsrf;
+  const cookies: string[] = [];
+
+  if (accessToken) {
+    try {
+      const claims = await verifySupabaseAccessToken(accessToken, env.SUPABASE_URL || '');
+      if (claims.exp && claims.exp > Math.floor(Date.now() / 1000) + 60) {
+        if (setCsrf) {
+          cookies.push(...setSessionCookies({
+            access_token: accessToken,
+            refresh_token: refreshToken || '',
+            expires_at: claims.exp,
+          }, csrfToken).slice(2));
+        }
+        return authJson({ authenticated: true, user: safeUser(claims) }, 200, cookies);
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'JWTExpired') {
+        if (!refreshToken) return authJson({ authenticated: false }, 401, clearSessionCookies());
+      }
+    }
+  }
+
+  if (!refreshToken) {
+    return authJson({ authenticated: false }, 401, clearSessionCookies());
+  }
+  try {
+    refreshCoordinator.clearExpired();
+    const session = await refreshCoordinator.refresh(
+      refreshToken,
+      () => refreshSession(refreshToken),
+    );
+    const claims = await verifySessionToken(session.access_token);
+    return authJson(
+      { authenticated: true, user: safeUser(claims) },
+      200,
+      setSessionCookies(session, csrfToken),
+    );
+  } catch {
+    return authJson({ authenticated: false }, 401, clearSessionCookies());
+  }
+}
+
+async function revokeSupabaseSession(accessToken: string): Promise<boolean> {
+  try {
+    const response = await callSupabaseAuth('logout?scope=global', undefined, accessToken);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function signOut(request: Request): Promise<Response> {
+  assertSameOrigin(request);
+  let serverRevoked = false;
+  if (getAuthMode() === 'supabase') {
+    const accessToken = readCookie(request.headers, authCookieName('access'));
+    const refreshToken = readCookie(request.headers, authCookieName('refresh'));
+    const result = await performLogout({
+      accessToken,
+      refreshToken,
+      verifyAccess: (token) => verifySupabaseAccessToken(
+        token,
+        env.SUPABASE_URL || '',
+      ),
+      refreshAccess: (token) => refreshCoordinator.refresh(
+        token,
+        () => refreshSession(token),
+      ),
+      revokeAccess: revokeSupabaseSession,
+    });
+    serverRevoked = result.serverRevoked;
+  }
+  return authJson(
+    { authenticated: false, serverRevoked },
+    200,
+    clearSessionCookies(),
+  );
+}
+
+export async function confirmEmail(request: Request): Promise<Response> {
+  const requestUrl = new URL(request.url);
+  const tokenHash = requestUrl.searchParams.get('token_hash') || '';
+  const type = requestUrl.searchParams.get('type') || '';
+  const state = requestUrl.searchParams.get('state') || '';
+  const callbackEmail = requestUrl.searchParams.get('email')?.trim().toLowerCase() || '';
+  if (!callbackEmail || callbackEmail.length > 254) {
+    return authJson(
+      { error: 'This confirmation link is missing browser-bound account information.' },
+      400,
+      [clearSignupStateCookie()],
+    );
+  }
+  if (!tokenHash || tokenHash.length > 512 || !['signup', 'email'].includes(type)) {
+    return authJson(
+      { error: 'This confirmation link is invalid or expired.' },
+      400,
+      [clearSignupStateCookie()],
+    );
+  }
+  const preflight = await validateSignupCallbackPreflight(
+    request.headers,
+    state,
+    authConfiguration().appOrigin,
+    callbackEmail,
+  );
+  if (!preflight.valid) {
+    return authJson(
+      { error: 'This confirmation link does not belong to this browser or has already been used.' },
+      400,
+      [clearSignupStateCookie()],
+    );
+  }
+  const response = await callSupabaseAuth('verify', { token_hash: tokenHash, type });
+  const session = await verifiedSession(response);
+  const claims = await verifySessionToken(session.access_token);
+  const stateValid = await validateSignupCallback(
+    request.headers,
+    state,
+    typeof claims.email === 'string' ? claims.email : '',
+  );
+  if (!stateValid) {
+    return authJson(
+      { error: 'This confirmation link does not belong to this browser or has already been used.' },
+      400,
+      [clearSignupStateCookie()],
+    );
+  }
+  const { appOrigin } = authConfiguration();
+  return authRedirect(
+    `${appOrigin}/`,
+    [...setSessionCookies(session), clearSignupStateCookie()],
+  );
+}
+
+export async function ensureAuthMode(): Promise<void> {
+  if (getAuthMode() !== 'supabase') {
+    throw new AuthError(404, 'This authentication flow is not enabled.');
+  }
+}
