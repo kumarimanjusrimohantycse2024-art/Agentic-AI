@@ -22,10 +22,35 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
+      - name: Validate deployment configuration
+        run: node scripts/validate-deployment-config.mjs
+        env:
+          CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID }}
+          AUTH_MODE: ${{ vars.AUTH_MODE }}
+          APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_STORAGE_SECRET_KEY: ${{ secrets.SUPABASE_STORAGE_SECRET_KEY }}
+      - name: Build Worker
+        run: npm run build
+        env:
+          CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID }}
       - name: Deploy Worker
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy --config dist/server/wrangler.json
+          vars: |
+            AUTH_MODE
+            APP_ORIGIN
+            SUPABASE_URL
+            SUPABASE_PUBLISHABLE_KEY
+          secrets: |
+            SUPABASE_STORAGE_SECRET_KEY
+        env:
+          AUTH_MODE: ${{ vars.AUTH_MODE }}
+          APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_STORAGE_SECRET_KEY: ${{ secrets.SUPABASE_STORAGE_SECRET_KEY }}

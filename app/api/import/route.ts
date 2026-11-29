@@ -1,4 +1,5 @@
-import {identity,db,bucket,json,failure,HttpError,log} from '@/lib/server';
+import {identity,db,storage,json,failure,HttpError,log} from '@/lib/server';
+import {storageObjectKey} from '@/lib/storage';
 export async function POST(request:Request){
  try{
   const u=await identity(request);
@@ -14,6 +15,8 @@ export async function POST(request:Request){
   if(!(file instanceof File)||file.size<1||file.size>5*1024*1024)throw new HttpError(400,'Attach a supported file under 5 MB.');
   const extension=file.name.split('.').pop()?.toLowerCase();
   if(!extension||!['pdf','docx','txt','md'].includes(extension))throw new HttpError(400,'Attach a supported PDF, DOCX, TXT or Markdown file.');
+  const mimeType=({pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',txt:'text/plain',md:'text/markdown'} as Record<string,string>)[extension];
+  if(!mimeType)throw new HttpError(400,'Attach a supported PDF, DOCX, TXT or Markdown file.');
   if(file.name.length>200)throw new HttpError(400,'The filename is too long.');
   const bytes=new Uint8Array(await file.arrayBuffer());
   if(extension==='pdf'){
@@ -30,22 +33,25 @@ export async function POST(request:Request){
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text.replace(/\s+/g,' ').trim())))).map(x=>x.toString(16).padStart(2,'0')).join('');
   const duplicate=await db().prepare('SELECT id FROM tasks WHERE owner=? AND job_id=? AND hash=?').bind(u.userId,jobId,hash).first();
   if(duplicate)return json({id:duplicate.id,duplicate:true});
-  const id=crypto.randomUUID(),prefix=`${u.userId}/${jobId}/${id}`,sourceKey=`${prefix}/source.json`,originalKey=`${prefix}/original`;
-  let sourceStored=false,originalStored=false;
+  const id=crypto.randomUUID(),sourceKey=storageObjectKey(u.userId,jobId,id,'source.json'),originalKey=storageObjectKey(u.userId,jobId,id,'original'),objects=storage();
+  const assertJobOwnership=async()=>{const owned=await db().prepare('SELECT id FROM jobs WHERE id=? AND owner=?').bind(jobId,u.userId).first();if(!owned)throw new HttpError(404,'Requisition not found.');};
   try{
-   await bucket().put(sourceKey,JSON.stringify({text,name,filename:file.name,mime:file.type}),{httpMetadata:{contentType:'application/json'},customMetadata:{owner:u.userId}});
-   sourceStored=true;
-   await bucket().put(originalKey,bytes,{httpMetadata:{contentType:file.type||'application/octet-stream'},customMetadata:{owner:u.userId,filename:file.name}});
-   originalStored=true;
-  }catch(error){
-   if(sourceStored||originalStored)await bucket().delete([...(sourceStored?[sourceKey]:[]),...(originalStored?[originalKey]:[])]);
+   await assertJobOwnership();
+   await objects.upload(sourceKey,JSON.stringify({text,name,filename:file.name,mime:mimeType}),'application/json');
+   await assertJobOwnership();
+   await objects.upload(originalKey,bytes,mimeType);
+  }catch{
+   try{await assertJobOwnership();await objects.remove([sourceKey,originalKey]);}catch{console.error('Résumé upload rollback failed.');}
    throw new HttpError(503,'Document storage could not accept this application. Please retry.');
   }
   try{
    const inserted=await db().prepare('INSERT INTO tasks (id,owner,job_id,name,source_key,original_key,hash,status,attempts,created_at) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM tasks WHERE owner=? AND job_id=?)<1000').bind(id,u.userId,jobId,name,sourceKey,originalKey,hash,'pending',0,new Date().toISOString(),u.userId,jobId).run();
    if(!inserted.meta.changes)throw new HttpError(400,'This requisition has reached its 1,000-application capacity.');
   }catch(error){
-   await bucket().delete([sourceKey,originalKey]);
+   const committed=await db().prepare('SELECT id FROM tasks WHERE id=? AND owner=?').bind(id,u.userId).first();
+   if(committed)return json({id,duplicate:false},201);
+   await assertJobOwnership();
+   await objects.remove([sourceKey,originalKey]);
    const concurrent=await db().prepare('SELECT id FROM tasks WHERE owner=? AND job_id=? AND hash=?').bind(u.userId,jobId,hash).first();
    if(concurrent)return json({id:concurrent.id,duplicate:true});
    throw error;

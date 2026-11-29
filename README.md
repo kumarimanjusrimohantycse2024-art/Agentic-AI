@@ -4,7 +4,7 @@ An evidence-first recruiting workspace for the PS02 Autonomous Talent-Acquisitio
 
 ## Quick start
 
-Requirements: Node.js 22.13+, npm. This project targets Cloudflare Workers with D1 and R2 using the included Vinext/React starter.
+Requirements: Node.js 22.13+, npm. This project targets Cloudflare Workers with D1 and Supabase Storage using the included Vinext/React starter.
 
 ```bash
 npm ci
@@ -20,7 +20,7 @@ ChatGPT identity headers are used only in the trusted hosted mode. In Supabase m
 
 ## Configuration
 
-Logical platform bindings are declared in `.openai/hosting.json`: `DB` (D1) and `BUCKET` (R2). Schema migrations are in `drizzle/` and must be applied before requests reach the Worker. Database initialization does not create tables at runtime.
+The logical platform binding in `.openai/hosting.json` is `DB` (D1). Résumé originals, extracted `source.json` documents, and screening reports are stored in the private Supabase Storage bucket `tracehire-resumes`; the Worker accesses it over HTTPS and no public URLs are created. Schema migrations are in `drizzle/` and must be applied before requests reach the Worker. Database initialization does not create tables at runtime.
 
 Copy `.env.example` into your ignored local environment file if configuring local secrets. Use hosted runtime secret configuration for production:
 
@@ -33,31 +33,34 @@ Copy `.env.example` into your ignored local environment file if configuring loca
 | `APP_ORIGIN` | Exact public application origin, required for Supabase mode; use `http://localhost:5173` locally |
 | `SUPABASE_URL` | Supabase project URL; required for Supabase mode |
 | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key used by the Worker Auth REST calls; never use a secret/service-role key |
+| `SUPABASE_STORAGE_SECRET_KEY` | Supabase secret API key (`sb_secret_…`) used only by the Worker to access private Storage; set as a Worker secret and never in browser code |
+| `CLOUDFLARE_D1_DATABASE_ID` | Non-secret D1 UUID consumed at build time to generate the `DB` binding for `tracehire-production`; set as a GitHub Actions variable |
 
 No credential is embedded in the client, source, or demo. Without an AI key the application **uses deterministic rules and labels this explicitly**. The UI and reports never simulate a language-model call. Groq account tier and GitHub quotas belong to the operator. The application calls only Groq for semantic review and has no paid-provider fallback. An old `OPENAI_API_KEY` does not activate AI. A Groq key from an upgraded paid account can still incur charges: keep the account on the Free plan.
 
 ### Standalone Supabase Auth setup
 
-The Worker calls Supabase Auth over HTTPS using the project's URL and publishable key; no Supabase client SDK or service-role key is needed. The access and refresh tokens are stored in HttpOnly, SameSite cookies, and unsafe requests also require a same-origin check and double-submit CSRF token. Configure the Supabase project for email/password sign-in and an asymmetric JWT signing key (ES256 or RS256); the Worker validates issuer, audience, expiry, subject, and role against the project's JWKS. Legacy HS256 tokens are intentionally rejected.
+The Worker calls Supabase Auth over HTTPS using the project's URL and publishable key. For Storage, it sends the Supabase secret API key only in the server-side `apikey` header; secret API keys bypass Storage RLS, so every operation is preceded by authenticated D1 owner checks and server-generated object paths. Do not send the opaque secret key as a bearer JWT or expose it to browsers. The bucket remains private. The access and refresh tokens are stored in HttpOnly, SameSite cookies, and unsafe requests also require a same-origin check and double-submit CSRF token. Configure the Supabase project for email/password sign-in and an asymmetric JWT signing key (ES256 or RS256); the Worker validates issuer, audience, expiry, subject, and role against the project's JWKS. Legacy HS256 tokens are intentionally rejected.
 
-For local development, set `AUTH_MODE=supabase`, `APP_ORIGIN=http://localhost:5173`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` in your ignored local environment file. Set `APP_ORIGIN` to the exact HTTPS origin in production and configure those values as Worker environment variables; never expose or commit Supabase secret/service-role keys. Add `${APP_ORIGIN}/api/auth/callback` to Supabase's allowed redirect URLs. Configure the signup confirmation email template to link through the server callback using `{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type={{ .Type }}&email={{ .Email }}` (with the signup state already present in `RedirectTo`); this keeps the token exchange server-side and requires the browser's original signup state and matching email. Enable refresh-token rotation in Supabase and configure reuse detection according to the project's Auth settings; the Worker additionally coalesces concurrent refresh attempts in an isolate and rejects reused refresh tokens remembered by that isolate. Logout reports server revocation only after Supabase confirms the logout; local cookies are cleared in every case. The account-link flow is explicit and one-time: issue a code from a trusted ChatGPT-hosted Worker and redeem it on the Supabase Worker, both sharing the same D1 database. Since each Worker has one `AUTH_MODE`, keep the legacy Worker available during the transition; accounts are never linked by matching email.
+For local development, set `AUTH_MODE=supabase`, `APP_ORIGIN=http://localhost:5173`, `SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` in your ignored local environment file. Set `SUPABASE_STORAGE_SECRET_KEY` as a local server secret only when testing private file operations. In production, set `APP_ORIGIN` to the exact HTTPS origin and configure the Supabase URL and publishable key as Worker variables. Add `SUPABASE_STORAGE_SECRET_KEY` as a GitHub Actions secret; the deployment workflow installs it as a Worker secret. Never expose or commit it. Add `${APP_ORIGIN}/api/auth/callback` to Supabase's allowed redirect URLs. Configure the signup confirmation email template to link through the server callback using `{{ .RedirectTo }}&token_hash={{ .TokenHash }}&type={{ .Type }}&email={{ .Email }}` (with the signup state already present in `RedirectTo`); this keeps the token exchange server-side and requires the browser's original signup state and matching email. Enable refresh-token rotation in Supabase and configure reuse detection according to the project's Auth settings; the Worker additionally coalesces concurrent refresh attempts in an isolate and rejects reused refresh tokens remembered by that isolate. Logout reports server revocation only after Supabase confirms the logout; local cookies are cleared in every case. The account-link flow is explicit and one-time: issue a code from a trusted ChatGPT-hosted Worker and redeem it on the Supabase Worker, both sharing the same D1 database. Since each Worker has one `AUTH_MODE`, keep the legacy Worker available during the transition; accounts are never linked by matching email.
 
-The additive migration `drizzle/0001_secret_jocasta.sql` creates the D1 identity and one-time account-link tables. Apply it to the target D1 database before setting `AUTH_MODE=supabase`; do not reset or recreate an existing database. Supabase Auth configuration and production resources are not changed by local development or this source-code implementation.
+For a new D1 database, apply `drizzle/0000_dashing_wallop.sql` first, then `drizzle/0001_secret_jocasta.sql`. They are additive and non-destructive; Wrangler tracks applied migrations in D1 and skips them on later migration runs. Check migration status before applying anything to an existing database. Do not reset/recreate the database or run the SQL files manually. The Storage migration requires no D1 schema change because existing key columns remain strings.
 
 ### Cloudflare deployment
 
-Cloudflare Workers is the compatible production target: the application uses D1, R2 and Cloudflare-specific runtime imports. The previous Vercel hostname is not compatible with these bindings and is currently not a working deployment endpoint.
+Cloudflare Workers is the compatible production target: the application uses D1 and Cloudflare-specific runtime imports. The previous Vercel hostname is not compatible with these bindings and is currently not a working deployment endpoint.
 
 Before a production deployment:
 
-1. Create a Cloudflare account and real D1 and R2 resources.
-2. Update the generated production binding configuration with the real D1 database ID and R2 bucket name.
-3. Apply `drizzle/0000_dashing_wallop.sql` to the production D1 database.
-4. Configure `GROQ_API_KEY`, `GROQ_MODEL` and optional `GITHUB_TOKEN` as Worker secrets.
-5. Configure trusted `Sign in with ChatGPT` routing in the hosting environment. This application's auth does not trust browser-supplied identity headers.
-6. In GitHub repository settings, add `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` as Actions secrets and set the `CLOUDFLARE_DEPLOY_ENABLED=true` repository variable when automatic deployment is approved.
+1. In GitHub repository variables, set `CLOUDFLARE_D1_DATABASE_ID` to the UUID of the existing `tracehire-production` D1 database, `AUTH_MODE=supabase`, the exact HTTPS `APP_ORIGIN`, `SUPABASE_URL=https://sotgbohwocaxajbdugov.supabase.co`, and the project's `SUPABASE_PUBLISHABLE_KEY`. The workflow validates these before build/deploy and generates the D1 binding from the UUID.
+2. Add the Supabase secret API key (`sb_secret_…`) as the GitHub Actions secret `SUPABASE_STORAGE_SECRET_KEY`. The Wrangler Action installs it as a Worker secret; it is never written to generated config or the browser bundle.
+3. Verify the existing `tracehire-resumes` bucket is private. The Worker never creates public URLs; keep the bucket policies private and do not expose the service-role credential.
+4. Check D1 migration status using `npx wrangler d1 migrations list tracehire-production --remote --config dist/server/wrangler.json`. After reviewing the output and approving the schema update, apply the migrations in order with `npx wrangler d1 migrations apply tracehire-production --remote --config dist/server/wrangler.json`. This project does not run migrations automatically.
+5. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as Actions secrets. Set `CLOUDFLARE_DEPLOY_ENABLED=true` only when automatic deployment is approved.
 
-The `Deploy Tracehire to Cloudflare` workflow validates, builds and deploys on manual dispatch. Automatic deployment only runs after the explicit repository variable is enabled. A successful deploy still requires migration, binding and authentication verification before the application can be called production-verified.
+The `Deploy Tracehire to Cloudflare` workflow validates, builds and deploys on manual dispatch. Automatic deployment only runs after the explicit repository variable is enabled. It never applies D1 migrations. A successful deploy still requires migration, binding, private-bucket and authentication verification before the application can be called production-verified.
+
+All new originals, extracted sources and reports use the same owner/job/task key layout in Supabase Storage. This code change does not copy objects from any pre-existing R2 bucket; if such objects exist, copy them to the same keys in the private bucket and verify the copy before serving existing D1 records. No R2 bucket, production object, D1 database, Supabase setting, or migration was changed as part of this implementation.
 
 ### Activate free semantic review
 
