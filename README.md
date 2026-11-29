@@ -32,6 +32,21 @@ Copy `.env.example` into your ignored local environment file if configuring loca
 
 No credential is embedded in the client, source, or demo. Without an AI key the application **uses deterministic rules and labels this explicitly**. The UI and reports never simulate a language-model call. Groq account tier and GitHub quotas belong to the operator. The application calls only Groq for semantic review and has no paid-provider fallback. An old `OPENAI_API_KEY` does not activate AI. A Groq key from an upgraded paid account can still incur charges: keep the account on the Free plan.
 
+### Cloudflare deployment
+
+Cloudflare Workers is the compatible production target: the application uses D1, R2 and Cloudflare-specific runtime imports. The previous Vercel hostname is not compatible with these bindings and is currently not a working deployment endpoint.
+
+Before a production deployment:
+
+1. Create a Cloudflare account and real D1 and R2 resources.
+2. Update the generated production binding configuration with the real D1 database ID and R2 bucket name.
+3. Apply `drizzle/0000_dashing_wallop.sql` to the production D1 database.
+4. Configure `GROQ_API_KEY`, `GROQ_MODEL` and optional `GITHUB_TOKEN` as Worker secrets.
+5. Configure trusted `Sign in with ChatGPT` routing in the hosting environment. This application's auth does not trust browser-supplied identity headers.
+6. In GitHub repository settings, add `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` as Actions secrets and set the `CLOUDFLARE_DEPLOY_ENABLED=true` repository variable when automatic deployment is approved.
+
+The `Deploy Tracehire to Cloudflare` workflow validates, builds and deploys on manual dispatch. Automatic deployment only runs after the explicit repository variable is enabled. A successful deploy still requires migration, binding and authentication verification before the application can be called production-verified.
+
 ### Activate free semantic review
 
 1. Sign up at [Groq Console](https://console.groq.com/keys) and create a key in your own account. Stay on the **Free plan**; do not upgrade to Developer billing.
