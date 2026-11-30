@@ -1,5 +1,11 @@
 import { env } from 'cloudflare:workers';
 import {
+  logSignupDiagnostic,
+  normalizeSupabaseSignupErrorCode,
+  type SignupDiagnosticCode,
+  type SignupDiagnosticStage,
+} from './auth-diagnostics';
+import {
   AuthError,
   assertSameOrigin,
   assertSameOriginRead,
@@ -20,6 +26,7 @@ import {
   performLogout,
   createSignupState,
   verifySessionToken,
+  type AuthDiagnosticCode,
   type AuthSession,
 } from './auth';
 import { verifiedDisplayName, verifySupabaseAccessToken } from './jwt';
@@ -56,10 +63,21 @@ function authRedirect(location: string, cookies: string[]): Response {
   return new Response(null, { status: 303, headers });
 }
 
-function providerError(status: number): AuthError {
-  if (status === 429) return new AuthError(429, 'Too many authentication attempts. Please wait and try again.');
-  if (status >= 500) return new AuthError(503, 'The authentication service is temporarily unavailable.');
-  return new AuthError(401, 'Email or password could not be verified.');
+function providerError(status: number, diagnosticCode: AuthDiagnosticCode = 'supabase_http_error'): AuthError {
+  if (status === 429) return new AuthError(429, 'Too many authentication attempts. Please wait and try again.', diagnosticCode);
+  if (status >= 500) return new AuthError(503, 'The authentication service is temporarily unavailable.', diagnosticCode);
+  return new AuthError(401, 'Email or password could not be verified.', diagnosticCode);
+}
+
+async function providerSignupError(response: Response): Promise<AuthError> {
+  let diagnosticCode: AuthDiagnosticCode = 'supabase_http_error';
+  try {
+    diagnosticCode = normalizeSupabaseSignupErrorCode(await response.clone().json());
+  } catch {
+    // Keep diagnostics generic when the provider response is not JSON.
+  }
+  await response.body?.cancel();
+  return providerError(response.status, diagnosticCode);
 }
 
 function safeUser(claims: Awaited<ReturnType<typeof verifySessionToken>>) {
@@ -81,31 +99,80 @@ async function verifiedSession(response: Response): Promise<AuthSession> {
 export async function signUp(
   request: Request,
   credentials: { email: string; password: string; name?: string },
+  requestId = crypto.randomUUID(),
 ): Promise<Response> {
-  assertSameOrigin(request);
-  const { appOrigin } = authConfiguration();
-  const signupState = await createSignupState(credentials.email);
-  const callback = signupCallbackUrl(appOrigin, signupState.state);
-  const response = await callSupabaseAuth(
-    `signup?redirect_to=${encodeURIComponent(callback)}`,
-    {
-      email: credentials.email,
-      password: credentials.password,
-      ...(credentials.name ? { data: { name: credentials.name } } : {}),
-    },
-  );
-  if (!response.ok) throw providerError(response.status);
-  const result = await responseJson(response) as Record<string, unknown>;
-  const session = sessionFromAuthResponse(result);
-  if (!session) {
-    return authJson({
-      authenticated: false,
-      confirmationRequired: true,
-      message: 'If confirmation is required, instructions may be sent to this address. Delivery depends on the configured email service.',
-    }, 202, [setSignupStateCookie(signupState.cookie)]);
+  const startedAt = Date.now();
+  let stage: SignupDiagnosticStage = 'origin_validation';
+  let upstreamStatus: number | undefined;
+  try {
+    assertSameOrigin(request);
+    stage = 'configuration';
+    const { appOrigin } = authConfiguration();
+    stage = 'signup_state';
+    const signupState = await createSignupState(credentials.email);
+    const callback = signupCallbackUrl(appOrigin, signupState.state);
+    stage = 'supabase_request';
+    const response = await callSupabaseAuth(
+      `signup?redirect_to=${encodeURIComponent(callback)}`,
+      {
+        email: credentials.email,
+        password: credentials.password,
+        ...(credentials.name ? { data: { name: credentials.name } } : {}),
+      },
+    );
+    upstreamStatus = response.status;
+    stage = 'supabase_response';
+    if (!response.ok) throw await providerSignupError(response);
+    stage = 'response_parse';
+    const result = await responseJson(response) as Record<string, unknown>;
+    const session = sessionFromAuthResponse(result);
+    if (!session) {
+      stage = 'confirmation_pending';
+      logSignupDiagnostic({
+        requestId,
+        stage,
+        durationMs: Date.now() - startedAt,
+        upstreamStatus,
+      });
+      return authJson({
+        authenticated: false,
+        confirmationRequired: true,
+        message: 'If confirmation is required, instructions may be sent to this address. Delivery depends on the configured email service.',
+      }, 202, [setSignupStateCookie(signupState.cookie)]);
+    }
+    stage = 'session_validation';
+    const claims = await verifySessionToken(session.access_token);
+    stage = 'complete';
+    logSignupDiagnostic({
+      requestId,
+      stage,
+      durationMs: Date.now() - startedAt,
+      upstreamStatus,
+    });
+    return authJson({ authenticated: true, user: safeUser(claims) }, 201, setSessionCookies(session));
+  } catch (error) {
+    const errorCode: SignupDiagnosticCode = error instanceof AuthError && error.diagnosticCode
+      ? error.diagnosticCode
+      : stage === 'origin_validation'
+        ? 'origin_rejected'
+        : stage === 'configuration'
+          ? 'configuration_error'
+          : stage === 'supabase_response'
+            ? 'supabase_http_error'
+            : stage === 'response_parse'
+              ? 'invalid_provider_response'
+              : stage === 'session_validation'
+                ? 'invalid_provider_session'
+                : 'signup_failed';
+    logSignupDiagnostic({
+      requestId,
+      stage,
+      durationMs: Date.now() - startedAt,
+      ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
+      errorCode,
+    });
+    throw error;
   }
-  const claims = await verifySessionToken(session.access_token);
-  return authJson({ authenticated: true, user: safeUser(claims) }, 201, setSessionCookies(session));
 }
 
 export async function requestPasswordReset(

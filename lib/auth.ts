@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { headers } from 'next/headers';
+import { classifySignupTransportError } from './auth-diagnostics';
 import { getChatGPTUser, type ChatGPTUser } from '@/app/chatgpt-auth';
 import { readCookie } from './cookies';
 import { createSignupState as createSignupStateValue, validateSignupCallback as validateSignupCallbackValue } from './signup-state';
@@ -23,11 +24,21 @@ export type AuthSession = {
   expires_at: number;
 };
 
+export type AuthDiagnosticCode =
+  | 'upstream_timeout'
+  | 'upstream_network_failure'
+  | 'supabase_http_error'
+  | 'supabase_email_address_not_authorized'
+  | 'supabase_email_rate_limited'
+  | 'supabase_unexpected_failure'
+  | 'invalid_provider_response'
+  | 'invalid_provider_session';
 
 export class AuthError extends Error {
   constructor(
     public status: number,
     message: string,
+    public readonly diagnosticCode?: AuthDiagnosticCode,
   ) {
     super(message);
   }
@@ -196,8 +207,12 @@ export async function callSupabaseAuth(
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(12_000),
     });
-  } catch {
-    throw new AuthError(503, 'The authentication service is temporarily unavailable.');
+  } catch (error) {
+    throw new AuthError(
+      503,
+      'The authentication service is temporarily unavailable.',
+      classifySignupTransportError(error),
+    );
   }
   return response;
 }
@@ -207,7 +222,11 @@ export async function verifySessionToken(token: string): Promise<VerifiedClaims>
   try {
     return await verifySupabaseAccessToken(token, projectUrl);
   } catch {
-    throw new AuthError(401, 'The authentication service returned an invalid session.');
+    throw new AuthError(
+      401,
+      'The authentication service returned an invalid session.',
+      'invalid_provider_session',
+    );
   }
 }
 
@@ -285,6 +304,10 @@ export async function responseJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
   } catch {
-    throw new AuthError(503, 'The authentication service returned an invalid response.');
+    throw new AuthError(
+      503,
+      'The authentication service returned an invalid response.',
+      'invalid_provider_response',
+    );
   }
 }

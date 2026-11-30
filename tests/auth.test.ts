@@ -14,6 +14,11 @@ import {
   withValidatedSignupCallback,
 } from '../lib/signup-state';
 import { performLogout } from '../lib/logout';
+import {
+  classifySignupTransportError,
+  formatSignupDiagnostic,
+  normalizeSupabaseSignupErrorCode,
+} from '../lib/auth-diagnostics';
 
 const issuer = 'https://tracehire-test.supabase.co/auth/v1';
 const subject = '6ba7b810-9dad-41d1-80b4-00c04fd430c8';
@@ -41,6 +46,39 @@ test('password recovery redirects to reset form without changing the configured 
   assert.equal(authCallbackDestination(productionOrigin, 'signup'), `${productionOrigin}/`);
   assert.equal(isAuthCallbackType('recovery'), true);
   assert.equal(isAuthCallbackType('magiclink'), false);
+});
+
+test('signup diagnostics contain correlation and stage metadata but no request data', () => {
+  const diagnostic = formatSignupDiagnostic({
+    requestId: '44d9b581-2558-4012-a344-e5fa40e1bd34',
+    stage: 'supabase_response',
+    durationMs: 12012.4,
+    upstreamStatus: 503,
+    errorCode: 'supabase_http_error',
+  });
+  assert.deepEqual(JSON.parse(diagnostic), {
+    event: 'tracehire.auth.signup',
+    requestId: '44d9b581-2558-4012-a344-e5fa40e1bd34',
+    stage: 'supabase_response',
+    durationMs: 12012,
+    upstreamStatus: 503,
+    errorCode: 'supabase_http_error',
+  });
+  assert.doesNotMatch(diagnostic, /email|password|token|key|authorization/i);
+});
+
+test('signup diagnostics distinguish upstream timeouts from network failures', () => {
+  assert.equal(classifySignupTransportError(new DOMException('timed out', 'TimeoutError')), 'upstream_timeout');
+  assert.equal(classifySignupTransportError(new TypeError('fetch failed')), 'upstream_network_failure');
+});
+
+test('signup diagnostics map only known Supabase error codes', () => {
+  assert.equal(
+    normalizeSupabaseSignupErrorCode({ code: 'email_address_not_authorized', message: 'do not log this' }),
+    'supabase_email_address_not_authorized',
+  );
+  assert.equal(normalizeSupabaseSignupErrorCode({ error_code: 'unexpected_failure' }), 'supabase_unexpected_failure');
+  assert.equal(normalizeSupabaseSignupErrorCode({ code: 'user@example.com' }), 'supabase_http_error');
 });
 
 async function token(options: {
