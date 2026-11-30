@@ -23,7 +23,7 @@ import {
 } from './auth';
 import { verifiedDisplayName, verifySupabaseAccessToken } from './jwt';
 import { RefreshCoordinator } from './auth-refresh';
-import { validateSignupCallbackPreflight } from './signup-state';
+import { signupCallbackUrl, validateSignupCallbackPreflight } from './signup-state';
 
 const refreshCoordinator = new RefreshCoordinator();
 
@@ -79,7 +79,7 @@ export async function signUp(
   assertSameOrigin(request);
   const { appOrigin } = authConfiguration();
   const signupState = await createSignupState(credentials.email);
-  const callback = `${appOrigin}/api/auth/callback?state=${encodeURIComponent(signupState.state)}`;
+  const callback = signupCallbackUrl(appOrigin, signupState.state);
   const response = await callSupabaseAuth(
     `signup?redirect_to=${encodeURIComponent(callback)}`,
     {

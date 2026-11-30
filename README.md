@@ -52,7 +52,7 @@ Cloudflare Workers is the compatible production target: the application uses D1 
 
 Before a production deployment:
 
-1. In GitHub repository variables, set `CLOUDFLARE_D1_DATABASE_ID` to the UUID of the existing `tracehire-production` D1 database, `AUTH_MODE=supabase`, the exact HTTPS `APP_ORIGIN`, `SUPABASE_URL=https://sotgbohwocaxajbdugov.supabase.co`, and the project's `SUPABASE_PUBLISHABLE_KEY`. The workflow validates these before build/deploy and generates the D1 binding from the UUID.
+1. In GitHub repository variables, set `CLOUDFLARE_D1_DATABASE_ID` to the UUID of the existing `tracehire-production` D1 database, `AUTH_MODE=supabase`, `SUPABASE_URL=https://sotgbohwocaxajbdugov.supabase.co`, and the project's `SUPABASE_PUBLISHABLE_KEY`. The deployment workflow sets production `APP_ORIGIN` to `https://tracehire-agentic-ai.kumarimanjusrimohantycse2024.workers.dev` and validates it before build/deploy; local `.env` can continue to use `http://localhost:5173`.
 2. Add the Supabase secret API key (`sb_secret_…`) as the GitHub Actions secret `SUPABASE_STORAGE_SECRET_KEY`. The Wrangler Action installs it as a Worker secret; it is never written to generated config or the browser bundle.
 3. Verify the existing `tracehire-resumes` bucket is private. The Worker never creates public URLs; keep the bucket policies private and do not expose the service-role credential.
 4. Check D1 migration status using `npx wrangler d1 migrations list tracehire-production --remote --config dist/server/wrangler.json`. After reviewing the output and approving the schema update, apply the migrations in order with `npx wrangler d1 migrations apply tracehire-production --remote --config dist/server/wrangler.json`. This project does not run migrations automatically.

@@ -6,6 +6,12 @@ export function signupCookieName(appOrigin: string): string {
     : 'tracehire_signup';
 }
 
+export function signupCallbackUrl(appOrigin: string, state: string): string {
+  const callback = new URL('/api/auth/callback', appOrigin);
+  callback.searchParams.set('state', state);
+  return callback.toString();
+}
+
 export function createSignupStateToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   let binary = '';

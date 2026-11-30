@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     if: ${{ github.event_name == 'workflow_dispatch' || vars.CLOUDFLARE_DEPLOY_ENABLED == 'true' }}
+    env:
+      APP_ORIGIN: https://tracehire-agentic-ai.kumarimanjusrimohantycse2024.workers.dev
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,7 +29,6 @@ jobs:
         env:
           CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID }}
           AUTH_MODE: ${{ vars.AUTH_MODE }}
-          APP_ORIGIN: ${{ vars.APP_ORIGIN }}
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
           SUPABASE_STORAGE_SECRET_KEY: ${{ secrets.SUPABASE_STORAGE_SECRET_KEY }}
@@ -51,7 +52,6 @@ jobs:
             SUPABASE_STORAGE_SECRET_KEY
         env:
           AUTH_MODE: ${{ vars.AUTH_MODE }}
-          APP_ORIGIN: ${{ vars.APP_ORIGIN }}
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
           SUPABASE_STORAGE_SECRET_KEY: ${{ secrets.SUPABASE_STORAGE_SECRET_KEY }}

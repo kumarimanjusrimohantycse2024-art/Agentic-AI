@@ -6,6 +6,7 @@ import { ownedCandidateQuery } from '../lib/ownership';
 import { RefreshCoordinator } from '../lib/auth-refresh';
 import {
   createSignupState,
+  signupCallbackUrl,
   validateSignupCallback,
   validateSignupCallbackPreflight,
   withValidatedSignupCallback,
@@ -18,6 +19,18 @@ const now = Math.floor(Date.now() / 1000);
 const { privateKey, publicKey } = await generateKeyPair('ES256');
 const wrongPair = await generateKeyPair('ES256');
 const keySet = async () => publicKey;
+
+test('signup confirmation redirects use configured production origin and callback path', () => {
+  const state = 'A'.repeat(43);
+  assert.equal(
+    signupCallbackUrl('https://tracehire-agentic-ai.kumarimanjusrimohantycse2024.workers.dev', state),
+    `https://tracehire-agentic-ai.kumarimanjusrimohantycse2024.workers.dev/api/auth/callback?state=${state}`,
+  );
+  assert.equal(
+    signupCallbackUrl('http://localhost:5173', state),
+    `http://localhost:5173/api/auth/callback?state=${state}`,
+  );
+});
 
 async function token(options: {
   signingKey?: typeof privateKey;
