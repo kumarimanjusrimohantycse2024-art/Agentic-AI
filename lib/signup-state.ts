@@ -1,5 +1,11 @@
 import { readCookie } from './cookies';
 
+export type AuthCallbackType = 'signup' | 'email' | 'recovery';
+
+export function isAuthCallbackType(value: string): value is AuthCallbackType {
+  return value === 'signup' || value === 'email' || value === 'recovery';
+}
+
 export function signupCookieName(appOrigin: string): string {
   return new URL(appOrigin).protocol === 'https:'
     ? '__Host-tracehire_signup'
@@ -10,6 +16,13 @@ export function signupCallbackUrl(appOrigin: string, state: string): string {
   const callback = new URL('/api/auth/callback', appOrigin);
   callback.searchParams.set('state', state);
   return callback.toString();
+}
+
+export function authCallbackDestination(
+  appOrigin: string,
+  type: AuthCallbackType,
+): string {
+  return new URL(type === 'recovery' ? '/auth/reset-password' : '/', appOrigin).toString();
 }
 
 export function createSignupStateToken(): string {

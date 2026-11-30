@@ -10,6 +10,7 @@ import {
   clearSessionCookies,
   createCsrfToken,
   getAuthMode,
+  getRequestUser,
   readCookie,
   responseJson,
   sessionFromAuthResponse,
@@ -23,7 +24,12 @@ import {
 } from './auth';
 import { verifiedDisplayName, verifySupabaseAccessToken } from './jwt';
 import { RefreshCoordinator } from './auth-refresh';
-import { signupCallbackUrl, validateSignupCallbackPreflight } from './signup-state';
+import {
+  authCallbackDestination,
+  isAuthCallbackType,
+  signupCallbackUrl,
+  validateSignupCallbackPreflight,
+} from './signup-state';
 
 const refreshCoordinator = new RefreshCoordinator();
 
@@ -95,11 +101,49 @@ export async function signUp(
     return authJson({
       authenticated: false,
       confirmationRequired: true,
-      message: 'Check your email to confirm your account, then sign in.',
+      message: 'If confirmation is required, instructions may be sent to this address. Delivery depends on the configured email service.',
     }, 202, [setSignupStateCookie(signupState.cookie)]);
   }
   const claims = await verifySessionToken(session.access_token);
   return authJson({ authenticated: true, user: safeUser(claims) }, 201, setSessionCookies(session));
+}
+
+export async function requestPasswordReset(
+  request: Request,
+  credentials: { email: string },
+): Promise<Response> {
+  assertSameOrigin(request);
+  const { appOrigin } = authConfiguration();
+  const resetState = await createSignupState(credentials.email);
+  const callback = signupCallbackUrl(appOrigin, resetState.state);
+  const response = await callSupabaseAuth(
+    `recover?redirect_to=${encodeURIComponent(callback)}`,
+    { email: credentials.email },
+  );
+  if (!response.ok) throw providerError(response.status);
+  await response.body?.cancel();
+  return authJson({
+    accepted: true,
+    message: 'If an account exists, a reset request was accepted. Check its inbox; delivery depends on the configured email service.',
+  }, 202, [setSignupStateCookie(resetState.cookie)]);
+}
+
+export async function updatePassword(request: Request, password: string): Promise<Response> {
+  await getRequestUser(request);
+  const accessToken = readCookie(request.headers, authCookieName('access'));
+  if (!accessToken) throw new AuthError(401, 'Your recovery session has expired. Request a new reset link.');
+  const response = await callSupabaseAuth('user', { password }, accessToken, 'PUT');
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new AuthError(401, 'Your recovery session has expired. Request a new reset link.');
+    }
+    if (response.status === 400 || response.status === 422) {
+      throw new AuthError(400, 'The password was not accepted. Use at least 12 characters and try again.');
+    }
+    throw providerError(response.status);
+  }
+  await response.body?.cancel();
+  return authJson({ updated: true });
 }
 
 export async function signIn(request: Request, credentials: { email: string; password: string }): Promise<Response> {
@@ -216,7 +260,7 @@ export async function confirmEmail(request: Request): Promise<Response> {
       [clearSignupStateCookie()],
     );
   }
-  if (!tokenHash || tokenHash.length > 512 || !['signup', 'email'].includes(type)) {
+  if (!tokenHash || tokenHash.length > 512 || !isAuthCallbackType(type)) {
     return authJson(
       { error: 'This confirmation link is invalid or expired.' },
       400,
@@ -253,7 +297,7 @@ export async function confirmEmail(request: Request): Promise<Response> {
   }
   const { appOrigin } = authConfiguration();
   return authRedirect(
-    `${appOrigin}/`,
+    authCallbackDestination(appOrigin, type),
     [...setSessionCookies(session), clearSignupStateCookie()],
   );
 }

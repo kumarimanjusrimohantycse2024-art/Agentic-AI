@@ -22,8 +22,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev
       - run: npm run typecheck
       - run: npm test
+      - name: Validate database assumptions
+        run: python tests/database_test.py
       - name: Validate deployment configuration
         run: node scripts/validate-deployment-config.mjs
         env:

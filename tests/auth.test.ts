@@ -5,7 +5,9 @@ import { verifyClaims, verifyCookieAccessToken } from '../lib/jwt';
 import { ownedCandidateQuery } from '../lib/ownership';
 import { RefreshCoordinator } from '../lib/auth-refresh';
 import {
+  authCallbackDestination,
   createSignupState,
+  isAuthCallbackType,
   signupCallbackUrl,
   validateSignupCallback,
   validateSignupCallbackPreflight,
@@ -30,6 +32,15 @@ test('signup confirmation redirects use configured production origin and callbac
     signupCallbackUrl('http://localhost:5173', state),
     `http://localhost:5173/api/auth/callback?state=${state}`,
   );
+});
+
+test('password recovery redirects to reset form without changing the configured origin', () => {
+  const productionOrigin = 'https://tracehire-agentic-ai.kumarimanjusrimohantycse2024.workers.dev';
+  assert.equal(authCallbackDestination(productionOrigin, 'recovery'), `${productionOrigin}/auth/reset-password`);
+  assert.equal(authCallbackDestination('http://localhost:5173', 'recovery'), 'http://localhost:5173/auth/reset-password');
+  assert.equal(authCallbackDestination(productionOrigin, 'signup'), `${productionOrigin}/`);
+  assert.equal(isAuthCallbackType('recovery'), true);
+  assert.equal(isAuthCallbackType('magiclink'), false);
 });
 
 async function token(options: {
@@ -192,6 +203,39 @@ test('mismatched callback email is rejected during browser preflight', async () 
     'attacker@example.com',
   );
   assert.deepEqual(result, { valid: false });
+});
+
+test('password recovery requires matching browser state and email before provider exchange', async () => {
+  const reset = await createSignupState('recruiter@example.com');
+  const headers = new Headers({
+    cookie: `tracehire_signup=${encodeURIComponent(reset.cookie)}`,
+  });
+  let exchangeCount = 0;
+  const mismatched = await withValidatedSignupCallback(
+    headers,
+    reset.state,
+    'http://localhost:5173',
+    async () => {
+      exchangeCount++;
+      return 'unexpected';
+    },
+    'attacker@example.com',
+  );
+  assert.equal(mismatched.valid, false);
+  assert.equal(exchangeCount, 0);
+
+  const valid = await withValidatedSignupCallback(
+    headers,
+    reset.state,
+    'http://localhost:5173',
+    async () => {
+      exchangeCount++;
+      return 'recovery-session';
+    },
+    'recruiter@example.com',
+  );
+  assert.equal(valid.valid, true);
+  assert.equal(exchangeCount, 1);
 });
 
 test('logout handles expired access cookies and records only confirmed server revocation', async () => {

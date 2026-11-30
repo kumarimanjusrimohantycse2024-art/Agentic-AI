@@ -180,13 +180,14 @@ export async function callSupabaseAuth(
   path: string,
   body?: Record<string, unknown>,
   accessToken?: string,
+  method: 'POST' | 'PUT' = 'POST',
 ): Promise<Response> {
   const { projectUrl, publishableKey } = supabaseConfig();
   const endpoint = new URL(`/auth/v1/${path.replace(/^\/+/, '')}`, projectUrl);
   let response: Response;
   try {
     response = await fetch(endpoint, {
-      method: 'POST',
+      method,
       headers: {
         apikey: publishableKey,
         'Content-Type': 'application/json',
